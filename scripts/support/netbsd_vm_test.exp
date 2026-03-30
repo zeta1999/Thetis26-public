@@ -1,0 +1,142 @@
+#!/usr/bin/expect -f
+#
+# Automate NetBSD QEMU VM boot, drop to shell, mount test ISO, and run tests.
+#
+# Uses the NetBSD install image — boots the install kernel, then exits
+# sysinst to get a shell. Test binaries are statically linked so they
+# run without shared library deps.
+#
+# Expects:
+#   /opt/netbsd-install.img  — NetBSD install image (raw disk)
+#   /opt/testdata.iso        — ISO with test binaries and run_tests.sh
+#
+# Produces serial console output on stdout.
+# Exit code reflects test results (0 = all pass).
+
+# Generous timeouts for non-KVM emulation.
+set timeout 3600
+set vm_timeout 5400
+
+# Detect KVM availability
+set kvm_ok 0
+if {[file exists "/dev/kvm"]} {
+    if {![catch {open "/dev/kvm" r} fd]} {
+        close $fd
+        set kvm_ok 1
+    }
+}
+if {$kvm_ok} {
+    set accel "-enable-kvm -cpu host"
+    set smoke 0
+    puts ">>> KVM detected — using hardware acceleration"
+} else {
+    set accel "-cpu qemu64"
+    set smoke 1
+    puts ">>> No KVM — using software emulation (slower)"
+}
+
+# Boot NetBSD install image with test data as CD.
+# virtio-rng-pci provides entropy from host /dev/urandom to avoid
+# kernel entropy stalls during boot (critical for all BSDs).
+spawn sh -c "qemu-system-x86_64 \
+    -m 2G -smp 2 \
+    $accel \
+    -nographic \
+    -object rng-random,id=rng0,filename=/dev/urandom \
+    -device virtio-rng-pci,rng=rng0 \
+    -drive file=/opt/netbsd-install.img,format=raw \
+    -cdrom /opt/testdata.iso \
+    -nic user \
+    -serial mon:stdio"
+
+# Wait for the NetBSD sysinst installer menu.
+# NetBSD sysinst shows: (x): Exit Install System
+puts ">>> Waiting for NetBSD boot (timeout: ${timeout}s)..."
+expect {
+    -re "Exit Install System|Installation messages in" {
+        # Send 'x' to exit sysinst to shell
+        # NetBSD sysinst: option (x) exits to shell
+    }
+    "login:" {
+        # Pre-installed image — log in as root
+        send "root\r"
+        expect "# "
+    }
+    timeout {
+        puts ">>> TIMEOUT waiting for NetBSD boot"
+        exit 1
+    }
+    eof {
+        puts ">>> QEMU exited unexpectedly"
+        exit 1
+    }
+}
+
+# If we hit the installer, navigate to shell
+# Try sending 'x' to exit sysinst
+send "x\r"
+expect {
+    "# " { }
+    -re "Hit enter to continue" {
+        send "\r"
+        expect "# "
+    }
+    timeout {
+        puts ">>> TIMEOUT getting shell"
+        exit 1
+    }
+}
+
+puts ">>> Got shell. Mounting test ISO..."
+
+# Mount the test ISO (cd9660 on NetBSD)
+# The CD drive is typically /dev/cd0a on NetBSD
+send "mount -t cd9660 /dev/cd0a /mnt\r"
+expect {
+    "# " { }
+    timeout {
+        # Try alternate device name
+        send "mount -t cd9660 /dev/cd0d /mnt\r"
+        expect "# "
+    }
+}
+
+# Make test binaries executable (ISO might lose exec bit)
+send "chmod +x /mnt/tests/test_* /mnt/run_tests.sh\r"
+expect "# "
+
+# Run the tests
+puts ">>> Running tests..."
+set timeout $vm_timeout
+if {$smoke} {
+    send "THETIS_SMOKE_TEST=1 /mnt/run_tests.sh\r"
+} else {
+    send "THETIS_SMOKE_TEST=0 /mnt/run_tests.sh\r"
+}
+
+# Wait for test summary
+set test_result 1
+expect {
+    "ALL TESTS PASS" {
+        set test_result 0
+        expect "# "
+    }
+    "FAILURES DETECTED" {
+        set test_result 1
+        expect "# "
+    }
+    timeout {
+        puts ">>> TIMEOUT waiting for test completion"
+        set test_result 1
+    }
+}
+
+# Shut down
+send "halt -p\r"
+expect {
+    eof { }
+    timeout { }
+}
+
+puts ">>> NetBSD VM test complete (exit: $test_result)"
+exit $test_result

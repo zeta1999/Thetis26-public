@@ -1,0 +1,15 @@
+# Gradle
+.gradle/
+build/
+app/build/
+
+# Local properties (machine-specific SDK path)
+local.properties
+
+# IDE
+.idea/
+*.iml
+
+# NDK
+app/.cxx/
+app/.externalNativeBuild/

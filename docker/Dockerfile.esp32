@@ -1,0 +1,89 @@
+# ESP-IDF compile-time validation for Thetis26.
+#
+# Validates that all Thetis public headers compile cleanly under the
+# ESP-IDF RISC-V toolchain (ESP32-C3: RV32IMC, no A extension).
+# This is the worst-case target — if it compiles here, it compiles
+# on all ESP32 RISC-V chips.
+#
+# Usage:
+#   docker build -f docker/Dockerfile.esp32 -t thetis26-esp32 .
+#   docker run --rm thetis26-esp32          # QEMU runtime tests (5min timeout)
+#   docker run --rm thetis26-esp32 600      # custom timeout in seconds
+#
+# What this validates:
+#   - thread_local support (FreeRTOS TLS shim)
+#   - <atomic> availability and 32/64-bit atomic fallbacks
+#   - No std::thread in library headers (only in tests)
+#   - No __uint128_t dependency (v6 avoids CAS2)
+#   - C++20 compilation under ESP-IDF GCC
+
+FROM espressif/idf:v5.3
+
+WORKDIR /project
+
+# Copy the standalone ESP-IDF project and Thetis headers.
+COPY examples/esp32/CMakeLists.txt    /project/CMakeLists.txt
+COPY examples/esp32/main/             /project/main/
+
+# Copy Thetis headers as a component (in Docker, copy directly rather
+# than using a relative-path INCLUDE_DIRS that would point outside the
+# build context).
+COPY include/ /project/components/thetis/include/
+RUN printf 'idf_component_register(\n    INCLUDE_DIRS "include"\n)\n' \
+    > /project/components/thetis/CMakeLists.txt
+
+# Set target to ESP32-C3 (RV32IMC — worst case, no A extension).
+RUN bash -c 'source /opt/esp/idf/export.sh && \
+    idf.py set-target esp32c3 && \
+    idf.py build'
+
+# ── Phase 2: QEMU runtime testing (optional, run via docker run) ───
+#
+# QEMU emulation of ESP32-C3 is ~50-100x slower than native. The runtime
+# tests require several minutes under emulation — too slow for a Docker
+# build step. Instead, we install QEMU and prepare the flash image during
+# build, then run the tests via `docker run`:
+#
+#   docker run --rm thetis26-esp32          # 5-minute timeout
+#   docker run --rm thetis26-esp32 600      # custom timeout in seconds
+#
+# The build itself validates that all headers compile under the ESP-IDF
+# RISC-V toolchain (ESP32-C3: RV32IMC, no A extension).
+
+RUN bash -c 'source /opt/esp/idf/export.sh && \
+    python $IDF_PATH/tools/idf_tools.py install qemu-riscv32'
+
+# Create merged flash image for QEMU.
+# flash_args uses relative paths, must run from build directory.
+RUN bash -c 'source /opt/esp/idf/export.sh && \
+    cd /project/build && \
+    esptool.py --chip esp32c3 merge_bin --fill-flash-size 4MB \
+        -o flash_image.bin @flash_args'
+
+# Create the QEMU run script.
+RUN cat > /project/run_qemu_tests.sh << 'SCRIPT'
+#!/bin/bash
+set -e
+source /opt/esp/idf/export.sh 2>/dev/null
+eval "$(python $IDF_PATH/tools/idf_tools.py export 2>/dev/null)"
+
+TIMEOUT=${1:-300}
+echo "Running ESP32-C3 QEMU tests (timeout: ${TIMEOUT}s)..."
+
+timeout $TIMEOUT qemu-system-riscv32 -nographic \
+    -machine esp32c3 \
+    -drive file=/project/build/flash_image.bin,if=mtd,format=raw \
+    -no-reboot \
+    2>&1 | tee /tmp/qemu_output.txt
+
+if grep -q "ALL TESTS PASS" /tmp/qemu_output.txt; then
+    echo "=== QEMU RUNTIME TESTS: PASS ==="
+    exit 0
+else
+    echo "=== QEMU RUNTIME TESTS: FAIL ==="
+    exit 1
+fi
+SCRIPT
+RUN chmod +x /project/run_qemu_tests.sh
+
+CMD ["/project/run_qemu_tests.sh"]

@@ -1,0 +1,164 @@
+# ESP-IDF compile-time validation for Thetis26 on Xtensa (ESP32-S3).
+#
+# Validates that all Thetis public headers compile cleanly under the
+# ESP-IDF Xtensa toolchain (ESP32-S3: dual-core Xtensa LX7).
+# This confirms the __XTENSA__ atomic backend, 32-bit type sizing,
+# and libatomic fallback for 64-bit CAS2.
+#
+# Usage:
+#   docker build -f docker/Dockerfile.esp32-s3 -t thetis26-esp32s3 .
+#
+# What this validates:
+#   - __XTENSA__ architecture detection in atomic.hpp
+#   - 32-bit atom_t / 64-bit atom_big_t type sizing
+#   - libatomic linking for 64-bit CAS (lock-based, interrupt masking)
+#   - thread_local support (FreeRTOS TLS shim)
+#   - UDP networking headers (lwIP backend)
+#   - C++20 compilation under ESP-IDF Xtensa GCC
+#
+# Note: compile-only, no QEMU runtime (Xtensa QEMU setup is complex).
+# For runtime testing, use physical ESP32-S3 hardware or Wokwi simulator.
+
+FROM espressif/idf:v5.3
+
+WORKDIR /project
+
+# Copy Thetis headers as an ESP-IDF component
+COPY include/ components/thetis/include/
+
+# Create the Thetis component CMakeLists.txt
+RUN mkdir -p components/thetis && \
+    printf 'idf_component_register(\n\
+    INCLUDE_DIRS "include"\n\
+)\n' > components/thetis/CMakeLists.txt
+
+# Create the main component
+RUN mkdir -p main && \
+    printf 'idf_component_register(\n\
+    SRCS "main.cpp"\n\
+    INCLUDE_DIRS "."\n\
+    REQUIRES thetis\n\
+)\n' > main/CMakeLists.txt
+
+# Create main.cpp — same validation as ESP32-C3 but runs on Xtensa.
+RUN cat > main/main.cpp << 'MAIN_CPP'
+// ESP-IDF Xtensa compile validation for Thetis26.
+// Confirms __XTENSA__ detection, 32-bit types, libatomic CAS2.
+
+#include <thetis/dense_hashmap_v6.hpp>
+#include <thetis/dense_hashmap_lf.hpp>
+#include <thetis/dense_hashmap_wf_v6.hpp>
+#include <thetis/dense_hashmap.hpp>
+
+#include <thetis/ordered_dict.hpp>
+#include <thetis/ordered_dict_lf.hpp>
+#include <thetis/ordered_dict_wf.hpp>
+
+#include <thetis/stack.hpp>
+#include <thetis/stack_lf.hpp>
+#include <thetis/stack_wf.hpp>
+
+#include <thetis/priority_queue.hpp>
+#include <thetis/priority_queue_lf.hpp>
+#include <thetis/priority_queue_wf.hpp>
+
+#include <thetis/ring_buffer.hpp>
+#include <thetis/ring_buffer_lf.hpp>
+#include <thetis/ring_buffer_wf.hpp>
+#include <thetis/ring_buffer_spsc.hpp>
+#include <thetis/ring_buffer_v4.hpp>
+
+#include <thetis/smart_enum.hpp>
+#include <thetis/perf_counters.hpp>
+#include <thetis/atomic.hpp>
+
+// UDP networking (lwIP backend)
+#include <thetis/net/endpoint.hpp>
+#include <thetis/net/completion.hpp>
+#include <thetis/net/udp_socket.hpp>
+#include <thetis/net/event_loop.hpp>
+
+#include <cstdio>
+
+// Compile-time assertions for Xtensa architecture
+static_assert(sizeof(thetis::atom_t) == 4, "atom_t must be 32-bit on Xtensa");
+static_assert(sizeof(thetis::atom_big_t) == 8, "atom_big_t must be 64-bit on Xtensa");
+static_assert(!thetis::kHasDWCAS, "DWCAS must be false on Xtensa");
+
+static int g_pass = 0, g_fail = 0;
+#define TEST_CHECK(expr) do { \
+    if (expr) { ++g_pass; } \
+    else { ++g_fail; printf("  FAIL: %s (line %d)\n", #expr, __LINE__); } \
+} while(0)
+
+static void test_hashmap_v6() {
+    printf("[test] dense_hashmap_v6 (Xtensa)...\n");
+    thetis::dense_hashmap_v6<int, int> hm(64);
+    TEST_CHECK(hm.insert(1, 100));
+    TEST_CHECK(hm.insert(2, 200));
+    auto v = hm.find(1);
+    TEST_CHECK(v.has_value() && *v == 100);
+    TEST_CHECK(hm.erase(2));
+    TEST_CHECK(!hm.contains(2));
+    printf("  dense_hashmap_v6: %d passed\n", g_pass);
+}
+
+static void test_stack_lf() {
+    printf("[test] stack_lf (Xtensa)...\n");
+    int before = g_pass;
+    thetis::stack_lf<int> stk;
+    stk.push(10);
+    stk.push(20);
+    auto v1 = stk.pop();
+    TEST_CHECK(v1.has_value() && *v1 == 20);
+    auto v2 = stk.pop();
+    TEST_CHECK(v2.has_value() && *v2 == 10);
+    TEST_CHECK(!stk.pop().has_value());
+    printf("  stack_lf: %d passed\n", g_pass - before);
+}
+
+static void test_udp_types() {
+    printf("[test] UDP networking types (Xtensa)...\n");
+    int before = g_pass;
+    auto lo = thetis::net::endpoint::loopback(9999);
+    TEST_CHECK(lo.host_port() == 9999);
+    auto mc = thetis::net::endpoint::multicast("239.1.2.3", 5000);
+    TEST_CHECK(mc.is_multicast());
+    thetis::net::event_loop loop;
+    TEST_CHECK(loop.valid());
+    printf("  udp_types: %d passed\n", g_pass - before);
+}
+
+extern "C" void app_main(void) {
+    printf("\n=== Thetis26 ESP-IDF Xtensa Runtime Tests ===\n\n");
+    printf("Architecture: Xtensa LX7 (ESP32-S3)\n");
+    printf("atom_t:     %zu bytes\n", sizeof(thetis::atom_t));
+    printf("atom_big_t: %zu bytes\n", sizeof(thetis::atom_big_t));
+    printf("kHasDWCAS:  %s\n\n", thetis::kHasDWCAS ? "true" : "false");
+
+    test_hashmap_v6();
+    test_stack_lf();
+    test_udp_types();
+
+    printf("\n=== Results: %d passed, %d failed ===\n", g_pass, g_fail);
+    if (g_fail == 0)
+        printf("Thetis26 ESP-IDF Xtensa: ALL TESTS PASS\n");
+    else
+        printf("Thetis26 ESP-IDF Xtensa: FAILURES DETECTED\n");
+}
+MAIN_CPP
+
+# Create top-level CMakeLists.txt
+RUN printf 'cmake_minimum_required(VERSION 3.16)\n\
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)\n\
+project(thetis_esp32s3_check)\n' > CMakeLists.txt
+
+# Set target to ESP32-S3 (Xtensa LX7, dual-core).
+# This validates __XTENSA__ detection and libatomic linking.
+RUN bash -c 'source /opt/esp/idf/export.sh && \
+    idf.py set-target esp32s3 && \
+    idf.py build'
+
+# Compile-only — no QEMU runtime for Xtensa (complex setup).
+# If build succeeds, all headers compile on Xtensa.
+CMD ["echo", "ESP32-S3 (Xtensa) compile validation: PASS"]

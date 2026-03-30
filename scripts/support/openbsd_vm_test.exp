@@ -1,0 +1,137 @@
+#!/usr/bin/expect -f
+#
+# Automate OpenBSD QEMU VM boot, drop to shell, mount test ISO, and run tests.
+#
+# Uses the OpenBSD miniroot image — boots to the installer, then selects
+# (S)hell to get a root shell. Test binaries are statically linked so they
+# run without shared library deps on the miniroot ramdisk.
+#
+# Expects:
+#   /opt/openbsd-miniroot.img — OpenBSD miniroot image
+#   /opt/testdata.iso         — ISO with test binaries and run_tests.sh
+#
+# Produces serial console output on stdout.
+# Exit code reflects test results (0 = all pass).
+
+# Generous timeouts for non-KVM emulation.
+set timeout 3600
+set vm_timeout 5400
+
+# Detect KVM availability
+set kvm_ok 0
+if {[file exists "/dev/kvm"]} {
+    if {![catch {open "/dev/kvm" r} fd]} {
+        close $fd
+        set kvm_ok 1
+    }
+}
+if {$kvm_ok} {
+    set accel "-enable-kvm -cpu host"
+    set smoke 0
+    puts ">>> KVM detected — using hardware acceleration"
+} else {
+    set accel "-cpu qemu64"
+    set smoke 1
+    puts ">>> No KVM — using software emulation (slower)"
+}
+
+# Boot OpenBSD miniroot with test data as CD.
+# virtio-rng-pci is CRITICAL for OpenBSD — it is extremely entropy-hungry
+# at boot and will stall for minutes without a hardware RNG source.
+# Keep SMP at 2 — OpenBSD QEMU performance degrades beyond 2 cores.
+spawn sh -c "qemu-system-x86_64 \
+    -m 2G -smp 2 \
+    $accel \
+    -nographic \
+    -object rng-random,id=rng0,filename=/dev/urandom \
+    -device virtio-rng-pci,rng=rng0 \
+    -drive file=/opt/openbsd-miniroot.img,format=raw \
+    -cdrom /opt/testdata.iso \
+    -nic user \
+    -serial mon:stdio"
+
+# Wait for OpenBSD installer prompt.
+# OpenBSD shows: (I)nstall, (U)pgrade, (A)utoinstall or (S)hell?
+puts ">>> Waiting for OpenBSD boot (timeout: ${timeout}s)..."
+expect {
+    -re "\\(S\\)hell" {
+        # Send 's' to drop to shell
+        send "s\r"
+    }
+    "login:" {
+        # Pre-installed image — log in as root
+        send "root\r"
+        expect "# "
+    }
+    timeout {
+        puts ">>> TIMEOUT waiting for OpenBSD boot"
+        exit 1
+    }
+    eof {
+        puts ">>> QEMU exited unexpectedly"
+        exit 1
+    }
+}
+
+# Wait for shell prompt
+expect {
+    "# " { }
+    timeout {
+        puts ">>> TIMEOUT getting shell"
+        exit 1
+    }
+}
+
+puts ">>> Got shell. Mounting test ISO..."
+
+# Mount the test ISO (cd9660 on OpenBSD)
+# On OpenBSD, the CD device is typically /dev/cd0c (raw partition)
+send "mount -t cd9660 /dev/cd0c /mnt\r"
+expect {
+    "# " { }
+    timeout {
+        # Try alternate device name
+        send "mount -t cd9660 /dev/cd0a /mnt\r"
+        expect "# "
+    }
+}
+
+# Make test binaries executable (ISO might lose exec bit)
+send "chmod +x /mnt/tests/test_* /mnt/run_tests.sh\r"
+expect "# "
+
+# Run the tests
+puts ">>> Running tests..."
+set timeout $vm_timeout
+if {$smoke} {
+    send "THETIS_SMOKE_TEST=1 /mnt/run_tests.sh\r"
+} else {
+    send "THETIS_SMOKE_TEST=0 /mnt/run_tests.sh\r"
+}
+
+# Wait for test summary
+set test_result 1
+expect {
+    "ALL TESTS PASS" {
+        set test_result 0
+        expect "# "
+    }
+    "FAILURES DETECTED" {
+        set test_result 1
+        expect "# "
+    }
+    timeout {
+        puts ">>> TIMEOUT waiting for test completion"
+        set test_result 1
+    }
+}
+
+# Shut down
+send "halt -p\r"
+expect {
+    eof { }
+    timeout { }
+}
+
+puts ">>> OpenBSD VM test complete (exit: $test_result)"
+exit $test_result

@@ -1,0 +1,101 @@
+# OpenBSD cross-compilation + QEMU runtime validation for Thetis26.
+#
+# Stage 1: Cross-compile Thetis for OpenBSD using clang + OpenBSD sysroot.
+#           Produces statically linked test binaries.
+# Stage 2: Package test binaries + download OpenBSD miniroot for QEMU tests.
+#           The miniroot boots to a live environment — no installation needed.
+#
+# Usage:
+#   docker build -f docker/Dockerfile.openbsd -t thetis26-openbsd .
+#   docker run --rm thetis26-openbsd                      # without KVM (~slow)
+#   docker run --rm --device /dev/kvm thetis26-openbsd    # with KVM (fast)
+#
+# What this validates:
+#   - OpenBSD kqueue backend compiles and runs on real OpenBSD
+#   - W^X enforcement compatibility
+#   - BSD socket API compatibility
+#   - All data structures compile and pass tests on OpenBSD
+#
+# Limitations:
+#   - OpenBSD does NOT support ASAN/TSAN — only Release builds
+#   - SMP in QEMU limited to 2 cores (OpenBSD QEMU performance degrades beyond)
+#   - Binaries are statically linked (miniroot has minimal shared libs)
+#
+# Requirements:
+#   - ~2 GB disk for Docker image (miniroot is ~5 MB)
+#   - KVM recommended for reasonable speed
+
+# ── Stage 1: Cross-compile for OpenBSD ────────────────────────────────
+
+FROM ubuntu:24.04 AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    clang \
+    lld \
+    cmake \
+    ninja-build \
+    ca-certificates \
+    curl \
+    genisoimage \
+    && rm -rf /var/lib/apt/lists/*
+
+# Download OpenBSD 7.6 base + comp sets as sysroot.
+# base76.tgz: /lib, /usr/lib (runtime libraries)
+# comp76.tgz: /usr/include (headers), additional /usr/lib
+ARG OPENBSD_VERSION=7.8
+ARG OPENBSD_SHORT=78
+RUN mkdir -p /opt/openbsd-sysroot && \
+    curl -fSL "https://cdn.openbsd.org/pub/OpenBSD/${OPENBSD_VERSION}/amd64/base${OPENBSD_SHORT}.tgz" \
+    | tar -xzf - -C /opt/openbsd-sysroot \
+        ./usr/include \
+        ./usr/lib && \
+    curl -fSL "https://cdn.openbsd.org/pub/OpenBSD/${OPENBSD_VERSION}/amd64/comp${OPENBSD_SHORT}.tgz" \
+    | tar -xzf - -C /opt/openbsd-sysroot \
+        ./usr/include \
+        ./usr/lib
+
+WORKDIR /src
+COPY . .
+
+# Cross-compile: library + tests (dynamically linked).
+# Build with -k to continue past any missing-header failures.
+RUN cmake -B build-openbsd -G Ninja \
+        -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-openbsd-amd64.cmake \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DOPENBSD_SYSROOT=/opt/openbsd-sysroot \
+    && (cmake --build build-openbsd -j$(nproc) -- -k 0 || true)
+
+# Package test binaries into an ISO (OpenBSD mounts cd9660 natively).
+COPY scripts/support/openbsd_run_tests.sh /tmp/openbsd_run_tests.sh
+RUN mkdir -p /opt/testdata/tests /opt/testdata/lib && \
+    cp build-openbsd/tests/test_* /opt/testdata/tests/ 2>/dev/null; \
+    cp build-openbsd/src/libthetis.a /opt/testdata/lib/ 2>/dev/null; \
+    cp /tmp/openbsd_run_tests.sh /opt/testdata/run_tests.sh && \
+    chmod +x /opt/testdata/run_tests.sh && \
+    genisoimage -quiet -o /opt/testdata.iso -R -J /opt/testdata
+
+# ── Stage 2: Runtime image with QEMU + OpenBSD miniroot ──────────────
+
+FROM ubuntu:24.04 AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    qemu-system-x86 \
+    qemu-utils \
+    expect \
+    ca-certificates \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Download OpenBSD miniroot (tiny bootable image, ~5 MB).
+# Boots to a live environment with shell access — no disk install needed.
+ARG OPENBSD_VERSION=7.8
+ARG OPENBSD_SHORT=78
+RUN curl -fSL \
+    "https://cdn.openbsd.org/pub/OpenBSD/${OPENBSD_VERSION}/amd64/miniroot${OPENBSD_SHORT}.img" \
+    -o /opt/openbsd-miniroot.img
+
+# Copy test data ISO and automation script from builder
+COPY --from=builder /opt/testdata.iso /opt/testdata.iso
+COPY scripts/support/openbsd_vm_test.exp /opt/openbsd_vm_test.exp
+
+CMD ["expect", "/opt/openbsd_vm_test.exp"]

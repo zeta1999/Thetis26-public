@@ -1,0 +1,34 @@
+# Build directories
+build/
+build-*/
+build.*/
+
+# ccache
+.ccache/
+
+# IDE / clangd
+.cache/
+compile_commands.json
+
+# Profiling output
+output/profiles/
+output/
+
+# Object files
+*.o
+*.a
+*.so
+*.dylib
+
+# OS
+.DS_Store
+
+# TLC model checker state directories
+states/
+
+# AFL++ fuzzing output (crashes, hangs, queue — can be GBs)
+fuzz/findings/
+
+# Downloaded tools (binaries)
+tools/*.jar
+.claude

@@ -1,0 +1,44 @@
+# Dockerfile.dpdk — DPDK backend build + test
+#
+# Builds Thetis26 with DPDK virtual PMD backend (--no-pci, net_null/net_ring).
+# No physical NIC passthrough or hugepages required for testing.
+#
+# Build:
+#   docker build -f docker/Dockerfile.dpdk -t thetis26-dpdk .
+#
+# Run:
+#   docker run --rm thetis26-dpdk
+
+# DPDK packages are x86_64-only on Ubuntu. On ARM hosts (Apple Silicon),
+# Docker Desktop uses Rosetta to emulate x86_64.
+FROM --platform=linux/amd64 ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install build tools + DPDK dev packages
+RUN apt-get update && apt-get install -y \
+    build-essential \
+    cmake \
+    pkg-config \
+    git \
+    python3 \
+    python3-pyelftools \
+    meson \
+    ninja-build \
+    libnuma-dev \
+    dpdk-dev \
+    libdpdk-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY . .
+
+# Build with DPDK backend (virtual PMD mode)
+RUN cmake -B build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DTHETIS_NET_FORCE_BACKEND=dpdk \
+    && cmake --build build -j$(nproc)
+
+# Run DPDK benchmark test
+# Note: net_null/net_ring PMDs work without hugepages when using --in-memory
+CMD ["ctest", "--test-dir", "build", "-R", "test_dpdk_bench", "--output-on-failure"]

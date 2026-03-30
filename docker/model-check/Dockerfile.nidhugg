@@ -1,0 +1,51 @@
+# Nidhugg stateless model checker (v0.3.1)
+# LLVM-based, supports SC / x86-TSO / ARM / POWER memory models.
+#
+# Uses ubuntu:22.04 with LLVM 14 — Nidhugg v0.3.1 supports LLVM 3.8-15,
+# and cannot build against LLVM 18 (ubuntu:24.04).
+#
+# Build:  docker build -f docker/model-check/Dockerfile.nidhugg -t thetis-mc-nidhugg .
+# Run:    docker run --rm thetis-mc-nidhugg -c "cd /src/models/nidhugg && clang++ -std=c++20 -S -emit-llvm -o /tmp/t.ll insert_arm.cpp && nidhugg --arm /tmp/t.ll"
+# Shell:  docker run --rm -it thetis-mc-nidhugg bash
+
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+ARG NIDHUGG_VER=v0.3.1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    git \
+    ca-certificates \
+    autoconf \
+    automake \
+    libtool \
+    pkg-config \
+    # LLVM 14 — highest version in 22.04 repos that Nidhugg v0.3.1 supports
+    clang-14 \
+    llvm-14 \
+    llvm-14-dev \
+    # Boost
+    libboost-test-dev \
+    libboost-system-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Ensure llvm-config and clang point to version 14
+RUN update-alternatives --install /usr/bin/llvm-config llvm-config /usr/bin/llvm-config-14 100 && \
+    update-alternatives --install /usr/bin/clang clang /usr/bin/clang-14 100 && \
+    update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-14 100
+
+RUN git clone --branch ${NIDHUGG_VER} --depth 1 https://github.com/nidhugg/nidhugg.git /tmp/nidhugg && \
+    cd /tmp/nidhugg && \
+    autoreconf --install && \
+    ./configure --prefix=/usr/local && \
+    make -j$(nproc) && \
+    make install && \
+    rm -rf /tmp/nidhugg
+
+WORKDIR /src
+COPY models/nidhugg/ /src/models/nidhugg/
+
+RUN nidhugg --version 2>&1 | head -1
+
+ENTRYPOINT ["/bin/bash"]

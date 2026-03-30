@@ -1,0 +1,96 @@
+# FreeBSD cross-compilation + QEMU full-VM runtime validation for Thetis26.
+#
+# Stage 1: Cross-compile Thetis for FreeBSD using clang + FreeBSD sysroot.
+#           This validates the kqueue backend compiles cleanly.
+# Stage 2: Package cross-compiled binaries into an ISO + download FreeBSD VM
+#           image for full QEMU system emulation runtime tests.
+#
+# Usage:
+#   docker build -f docker/Dockerfile.freebsd -t thetis26-freebsd .
+#   docker run --rm thetis26-freebsd                      # without KVM (~slow)
+#   docker run --rm --device /dev/kvm thetis26-freebsd    # with KVM (fast)
+#
+# What this validates:
+#   - kqueue backend compiles and runs on real FreeBSD
+#   - BSD socket API compatibility (sendmsg/recvmsg, kevent)
+#   - All data structures compile and pass tests on FreeBSD
+#   - FreeBSD's memory model and atomics behavior
+#
+# Requirements:
+#   - ~6 GB disk for Docker image (FreeBSD VM image + tools)
+#   - KVM recommended for reasonable speed (without KVM: ~10x slower)
+
+# ── Stage 1: Cross-compile for FreeBSD ─────────────────────────────────
+
+FROM ubuntu:24.04 AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    clang \
+    lld \
+    cmake \
+    ninja-build \
+    ca-certificates \
+    curl \
+    xz-utils \
+    genisoimage \
+    && rm -rf /var/lib/apt/lists/*
+
+# Download FreeBSD 14.4-RELEASE base.txz as sysroot.
+# Contains headers (/usr/include) and libraries (/usr/lib) for cross-compilation.
+ARG FREEBSD_VERSION=14.4
+ARG FREEBSD_ARCH=amd64
+RUN mkdir -p /opt/freebsd-sysroot && \
+    curl -fSL "https://download.freebsd.org/releases/${FREEBSD_ARCH}/${FREEBSD_VERSION}-RELEASE/base.txz" \
+    | tar -xJf - -C /opt/freebsd-sysroot \
+        ./usr/include \
+        ./usr/lib \
+        ./lib
+
+WORKDIR /src
+COPY . .
+
+# Cross-compile: library + tests.
+# clang is a native cross-compiler — just set --target and --sysroot.
+RUN cmake -B build-freebsd -G Ninja \
+        -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-freebsd-amd64.cmake \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DFREEBSD_SYSROOT=/opt/freebsd-sysroot \
+    && cmake --build build-freebsd -j$(nproc)
+
+# Package test binaries into an ISO (FreeBSD mounts cd9660 natively).
+COPY scripts/support/freebsd_run_tests.sh /tmp/freebsd_run_tests.sh
+RUN mkdir -p /opt/testdata/tests /opt/testdata/lib && \
+    cp build-freebsd/tests/test_* /opt/testdata/tests/ && \
+    cp build-freebsd/src/libthetis.a /opt/testdata/lib/ && \
+    cp /tmp/freebsd_run_tests.sh /opt/testdata/run_tests.sh && \
+    chmod +x /opt/testdata/run_tests.sh && \
+    genisoimage -quiet -o /opt/testdata.iso -R -J /opt/testdata
+
+# ── Stage 2: Runtime image with QEMU + FreeBSD VM ─────────────────────
+
+FROM ubuntu:24.04 AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    qemu-system-x86 \
+    qemu-utils \
+    expect \
+    ca-certificates \
+    curl \
+    xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+# Download FreeBSD 14.4-RELEASE VM image (qcow2).
+ARG FREEBSD_VERSION=14.4
+RUN curl -fSL \
+    "https://download.freebsd.org/releases/VM-IMAGES/${FREEBSD_VERSION}-RELEASE/amd64/Latest/FreeBSD-${FREEBSD_VERSION}-RELEASE-amd64.qcow2.xz" \
+    -o /opt/freebsd.qcow2.xz && \
+    unxz /opt/freebsd.qcow2.xz
+
+# Copy test data ISO and automation script from builder
+COPY --from=builder /opt/testdata.iso /opt/testdata.iso
+COPY scripts/support/freebsd_vm_test.exp /opt/freebsd_vm_test.exp
+
+# Make the VM image writable (QEMU needs to write to it during boot)
+RUN cp /opt/freebsd.qcow2 /opt/freebsd-run.qcow2
+
+CMD ["expect", "/opt/freebsd_vm_test.exp"]

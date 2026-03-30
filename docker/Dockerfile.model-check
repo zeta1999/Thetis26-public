@@ -1,0 +1,15 @@
+# Formal verification toolchain — orchestrator
+#
+# Individual tool images (use these for faster builds):
+#   docker/model-check/Dockerfile.tla       — TLA+ TLC v1.8.0  (ubuntu:24.04)
+#   docker/model-check/Dockerfile.cbmc      — CBMC v6.5.0       (ubuntu:24.04)
+#   docker/model-check/Dockerfile.spin      — SPIN 6.5.2        (ubuntu:24.04)
+#   docker/model-check/Dockerfile.genmc     — GenMC v0.16.1     (ubuntu:24.04, LLVM 18)
+#   docker/model-check/Dockerfile.nidhugg   — Nidhugg v0.3.1    (ubuntu:22.04, LLVM 14)
+#
+# Build all:
+#   ./scripts/run_models.sh --build
+#
+# Or individually:
+#   docker build -f docker/model-check/Dockerfile.tla -t thetis-mc-tla .
+#   docker build -f docker/model-check/Dockerfile.nidhugg -t thetis-mc-nidhugg .

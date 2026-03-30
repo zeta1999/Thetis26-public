@@ -1,0 +1,47 @@
+# Dockerfile.fuzz — AFL++ fuzzing for WS parser and TLS record layer
+#
+# Build:
+#   docker build -f docker/Dockerfile.fuzz -t thetis26-fuzz .
+#
+# Run (default: 60s WS parser fuzz + 60s TLS record fuzz):
+#   docker run --rm thetis26-fuzz
+#
+# Run with custom duration (seconds):
+#   docker run --rm -e FUZZ_SECONDS=300 thetis26-fuzz
+
+# AFL++ image is x86_64-only. On ARM hosts (Apple Silicon),
+# Docker Desktop uses Rosetta to emulate x86_64.
+FROM --platform=linux/amd64 aflplusplus/aflplusplus:latest
+
+WORKDIR /src
+COPY . .
+
+# Build mbedTLS library first (needed for TLS harness)
+RUN cmake -B build-fuzz \
+    -DCMAKE_C_COMPILER=afl-clang-fast \
+    -DCMAKE_CXX_COMPILER=afl-clang-fast++ \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_FLAGS="-fsanitize=address,undefined" \
+    -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined" \
+    -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
+    && cmake --build build-fuzz -j$(nproc) --target mbedtls_vendor
+
+# Build WS parser fuzz harness
+RUN AFL_USE_ASAN=1 afl-clang-fast++ -O2 -g \
+    -fsanitize=address,undefined \
+    -I include \
+    -o ws_parse_fuzz fuzz/ws_parse_fuzz.cpp
+
+# Build TLS record fuzz harness
+RUN AFL_USE_ASAN=1 afl-clang-fast++ -O2 -g \
+    -fsanitize=address,undefined \
+    -I include -I third_party/mbedtls/include \
+    -o tls_record_fuzz fuzz/tls_record_fuzz.cpp \
+    -Lbuild-fuzz/third_party/mbedtls -lmbedtls_vendor
+
+# Fuzz runner script
+COPY docker/run_fuzz.sh /run_fuzz.sh
+RUN chmod +x /run_fuzz.sh
+
+ENV FUZZ_SECONDS=60
+CMD ["/run_fuzz.sh"]

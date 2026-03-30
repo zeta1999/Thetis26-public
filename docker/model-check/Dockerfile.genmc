@@ -1,0 +1,43 @@
+# GenMC stateless model checker (v0.16.1)
+# C/C++11 memory model exploration (SC, acq/rel, relaxed).
+# Requires LLVM/Clang.
+#
+# Build:  docker build -f docker/model-check/Dockerfile.genmc -t thetis-mc-genmc .
+# Run:    docker run --rm thetis-mc-genmc -c "genmc -- -std=c++20 models/genmc/insert_ordering.cpp"
+# Shell:  docker run --rm -it thetis-mc-genmc bash
+
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+ARG GENMC_VER=v0.16.1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    git \
+    ca-certificates \
+    clang \
+    llvm \
+    llvm-dev \
+    libclang-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN git clone --branch ${GENMC_VER} --depth 1 https://github.com/MPI-SWS/genmc.git /tmp/genmc && \
+    cd /tmp/genmc && \
+    mkdir build && cd build && \
+    cmake .. -DCMAKE_BUILD_TYPE=Release && \
+    make -j$(nproc) && \
+    make install && \
+    rm -rf /tmp/genmc
+
+WORKDIR /src
+COPY models/genmc/ /src/models/genmc/
+
+# GenMC installs binary to /usr/local/bin/genmc/genmc (nested dir) — fix PATH
+RUN mv /usr/local/bin/genmc/genmc /usr/local/bin/genmc-real && \
+    rm -rf /usr/local/bin/genmc && \
+    mv /usr/local/bin/genmc-real /usr/local/bin/genmc
+
+RUN genmc --version 2>&1 | head -1
+
+ENTRYPOINT ["/bin/bash"]

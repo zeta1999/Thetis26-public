@@ -1,0 +1,5 @@
+
+add feature points and relative feature points
+run agent automagically for calibration [calibrate to feature points]
+*** add test data 
+*** app icon 

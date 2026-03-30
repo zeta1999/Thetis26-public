@@ -1,0 +1,37 @@
+{
+    "name": "Thetis26 Dev",
+    "build": {
+        "dockerfile": "Dockerfile",
+        "context": ".."
+    },
+
+    // NOTE: hugepages mount removed — not available on macOS/Docker Desktop.
+    // DPDK/XDP will build but cannot run. Use a Linux machine for runtime testing.
+    // SYS_RAWIO and BPF also removed — not supported on macOS Docker Desktop.
+    "capAdd": [
+        "IPC_LOCK",
+        "SYS_ADMIN",
+        "NET_ADMIN",
+        "SYS_PTRACE"
+    ],
+    "securityOpt": ["seccomp=unconfined"],
+
+    "customizations": {
+        "vscode": {
+            "extensions": [
+                "ms-vscode.cpptools",
+                "ms-vscode.cmake-tools",
+                "llvm-vs-code-extensions.vscode-clangd",
+                "vadimcn.vscode-lldb"
+            ],
+            "settings": {
+                "cmake.buildDirectory": "${workspaceFolder}/build",
+                "cmake.generator": "Ninja",
+                "editor.formatOnSave": true
+            }
+        }
+    },
+
+    "postCreateCommand": "cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug && cmake --build build",
+    "remoteUser": "root"
+}

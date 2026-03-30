@@ -1,0 +1,40 @@
+# CBMC bounded model checker (v6.5.0)
+# Symbolic verification over all inputs via SMT solver.
+# Built from source for aarch64 (Apple Silicon) compatibility.
+#
+# Build:  docker build -f docker/model-check/Dockerfile.cbmc -t thetis-mc-cbmc .
+# Run:    docker run --rm thetis-mc-cbmc -c "cbmc models/cbmc/size_invariant.c --unwind 8"
+# Shell:  docker run --rm -it thetis-mc-cbmc bash
+
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+ARG CBMC_VER=6.5.0
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    ninja-build \
+    git \
+    ca-certificates \
+    flex \
+    bison \
+    patch \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN git clone --branch cbmc-${CBMC_VER} --depth 1 https://github.com/diffblue/cbmc.git /tmp/cbmc && \
+    cd /tmp/cbmc && \
+    cmake -S . -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DWITH_JBMC=OFF \
+        -DCMAKE_INSTALL_PREFIX=/usr/local && \
+    cmake --build build -j$(nproc) && \
+    cmake --install build && \
+    rm -rf /tmp/cbmc
+
+WORKDIR /src
+COPY models/cbmc/ /src/models/cbmc/
+
+RUN cbmc --version 2>&1 | head -1
+
+ENTRYPOINT ["/bin/bash"]

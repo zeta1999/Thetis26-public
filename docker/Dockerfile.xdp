@@ -1,0 +1,47 @@
+# Dockerfile.xdp — AF_XDP backend build + test
+#
+# Builds Thetis26 with AF_XDP (XSK) backend for kernel-bypass UDP + TCP.
+# Requires kernel 5.4+ and CAP_NET_ADMIN at runtime.
+#
+# Build:
+#   docker build -f docker/Dockerfile.xdp -t thetis26-xdp .
+#
+# Run (requires --privileged for AF_XDP socket creation):
+#   docker run --rm --privileged thetis26-xdp
+
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install build tools + BPF/XDP dev packages
+RUN apt-get update && apt-get install -y \
+    build-essential \
+    cmake \
+    pkg-config \
+    git \
+    clang \
+    llvm \
+    libbpf-dev \
+    libxdp-dev \
+    linux-headers-generic \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY . .
+
+# Build BPF program
+RUN mkdir -p build/bpf && \
+    clang -O2 -g -target bpf \
+    -I/usr/include \
+    -I/usr/include/$(uname -m)-linux-gnu \
+    -c bpf/xsk_redirect.bpf.c \
+    -o build/bpf/xsk_redirect.bpf.o || true
+
+# Build with XDP backend
+RUN cmake -B build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DTHETIS_NET_FORCE_BACKEND=xdp \
+    && cmake --build build -j$(nproc)
+
+# Run XDP benchmark test (needs --privileged or CAP_NET_ADMIN)
+CMD ["ctest", "--test-dir", "build", "-R", "test_xdp_bench", "--output-on-failure"]

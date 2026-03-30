@@ -1,0 +1,16 @@
+# LeakSanitizer suppression file for Thetis26
+#
+# OneFile WF-STM uses a persistent transactional heap (tm_new) that
+# intentionally outlives individual transactions.  Nodes allocated
+# during a transaction are managed by the STM's epoch-based collector,
+# not freed on scope exit.  LSAN sees these as leaks because the
+# destructor path doesn't walk the transactional heap.
+#
+# Verified safe: the STM reclaims nodes during subsequent transactions
+# via its retire/reclaim protocol.  The "leak" is only visible at
+# process exit when the STM's global state is torn down without a
+# final reclamation pass.
+#
+# To use: LSAN_OPTIONS="suppressions=lsan.supp" ./test_binary
+
+leak:thetis::stm::onefile_wf::tm_new

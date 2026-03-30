@@ -1,0 +1,6 @@
+build/
+build-*/
+.git/
+.ccache/
+*.o
+*.a

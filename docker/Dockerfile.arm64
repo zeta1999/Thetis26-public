@@ -1,0 +1,48 @@
+# AArch64 (ARM64) Linux cross-compilation validation for Thetis26.
+#
+# Cross-compiles the full library and tests using aarch64-linux-gnu-g++,
+# then optionally runs tests via QEMU user-mode emulation.
+#
+# Usage:
+#   docker build -f docker/Dockerfile.arm64 -t thetis26-arm64 .
+#   docker run --rm thetis26-arm64            # cross-compile + QEMU tests
+#
+# What this validates:
+#   - AArch64 128-bit atomics (LDXP/STXP or LSE CASP)
+#   - AArch64 memory model (weaker than x86 TSO)
+#   - epoll backend (Linux)
+#   - All data structures + networking compile and link
+
+FROM ubuntu:24.04
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    ninja-build \
+    ccache \
+    ca-certificates \
+    g++-aarch64-linux-gnu \
+    qemu-user-static \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY . .
+
+# Cross-compile: library + tests.
+# Force epoll backend (io_uring cross-compilation needs target liburing).
+RUN cmake -B build-arm64 -G Ninja \
+        -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-aarch64.cmake \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_CROSSCOMPILING_EMULATOR="qemu-aarch64-static;-L;/usr/aarch64-linux-gnu" \
+        -DTHETIS_NET_FORCE_BACKEND=epoll \
+        -DTHETIS_BUILD_CEX=OFF \
+    && cmake --build build-arm64 -j$(nproc)
+
+# Run tests via QEMU user-mode emulation.
+# QEMU aarch64 is ~5-10x slower than native for concurrent tests.
+# Exclude scaling benchmarks, fuzz tests, and ring_buffer_v4 (known slow/timeout).
+# Exclude: scaling benchmarks, fuzz tests, ring_buffer_v4 (slow MPMC),
+# ring_buffer_lrq (slow under contention), ring_buffer_v4_bug (timeout),
+# wf_verifier (perf assertion fails under emulation — 5us vs 200ns limit).
+CMD ["ctest", "--test-dir", "build-arm64", "--output-on-failure", "-j2", "--timeout", "120", \
+     "--exclude-regex", "scaling|fuzz|ring_buffer_v4|ring_buffer_lrq$|wf_verifier"]

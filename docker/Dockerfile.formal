@@ -1,0 +1,30 @@
+# Dockerfile.formal — SPIN + CBMC formal verification
+#
+# Runs all SPIN (.pml) and CBMC (.c) models from the models/ directory.
+#
+# Build:
+#   docker build -f docker/Dockerfile.formal -t thetis26-formal .
+#
+# Run:
+#   docker run --rm thetis26-formal
+
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install SPIN and CBMC
+RUN apt-get update && apt-get install -y \
+    spin \
+    cbmc \
+    gcc \
+    make \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY models/ models/
+
+# Verification script
+COPY docker/run_formal.sh /run_formal.sh
+RUN chmod +x /run_formal.sh
+
+CMD ["/run_formal.sh"]

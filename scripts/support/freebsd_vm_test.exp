@@ -1,0 +1,229 @@
+#!/usr/bin/expect -f
+#
+# Automate FreeBSD QEMU VM boot, mount test ISO, and run tests.
+#
+# Expects:
+#   /opt/freebsd-run.qcow2  — writable copy of FreeBSD VM image
+#   /opt/testdata.iso        — ISO with test binaries and run_tests.sh
+#
+# Produces serial console output on stdout.
+# Exit code reflects test results (0 = all pass).
+
+# Without KVM (e.g. Apple Silicon emulating x86_64), boot alone can take
+# 30-60 min.  Set generous timeouts to avoid false failures.
+set timeout 3600
+set vm_timeout 5400
+
+# Detect KVM availability (must exist AND be readable/writable)
+set kvm_ok 0
+if {[file exists "/dev/kvm"]} {
+    if {![catch {open "/dev/kvm" r} fd]} {
+        close $fd
+        set kvm_ok 1
+    }
+}
+if {$kvm_ok} {
+    set accel "-enable-kvm -cpu host"
+    set smoke 0
+    puts ">>> KVM detected and accessible — using hardware acceleration"
+} else {
+    set accel "-cpu qemu64"
+    set smoke 1
+    if {[file exists "/dev/kvm"]} {
+        puts ">>> KVM device exists but not accessible (permission denied) — falling back to software emulation"
+    } else {
+        puts ">>> No KVM — using software emulation (slower)"
+    }
+}
+
+# Boot FreeBSD VM
+# - 2 GB RAM, 2 CPUs
+# - Serial console (no graphics)
+# - Test ISO as CD-ROM
+# - User-mode networking (no root required)
+# - virtio-rng-pci provides host entropy to avoid kernel RNG stalls
+spawn sh -c "qemu-system-x86_64 \
+    -m 2G -smp 2 \
+    $accel \
+    -nographic \
+    -object rng-random,id=rng0,filename=/dev/urandom \
+    -device virtio-rng-pci,rng=rng0 \
+    -drive file=/opt/freebsd-run.qcow2,format=qcow2 \
+    -cdrom /opt/testdata.iso \
+    -nic user \
+    -serial mon:stdio"
+
+# ── FreeBSD boot stages ───────────────────────────────────────────────
+# Stage 1: boot2 — shows "boot:" prompt (DO NOT send keys here, let it
+#          auto-continue to the loader)
+# Stage 2: loader — shows ASCII boot menu with "Escape to loader prompt"
+#          THIS is where we intercept to configure console + entropy
+# Stage 3: kernel boot → login prompt
+
+puts ">>> Waiting for FreeBSD boot stages..."
+
+# Wait for the boot2 or loader stage
+expect {
+    "boot:" {
+        # boot2 prompt — press Enter to continue to the loader
+        puts ">>> At boot2 prompt — pressing Enter to continue..."
+        send "\r"
+        exp_continue
+    }
+    -re "Escape to loader prompt" {
+        # Loader menu — select option 3 to get to loader prompt
+        puts ">>> At loader menu — escaping to loader prompt..."
+        # Send "3" to select "Escape to loader prompt"
+        send "3"
+    }
+    "OK" {
+        # Already at loader prompt (e.g. from previous config)
+        puts ">>> Already at loader prompt"
+    }
+    "login:" {
+        # Boot completed without us needing to intercept (fast KVM boot)
+        puts ">>> Already booted — skipping loader config"
+        send "root\r"
+        expect {
+            "# " { }
+            "Password:" { send "\r"; expect "# " }
+        }
+        # Jump to test execution
+        puts ">>> Logged in. Mounting test ISO..."
+        send "mount -t cd9660 /dev/cd0 /mnt\r"
+        expect "# "
+        send "chmod +x /mnt/tests/test_* /mnt/run_tests.sh\r"
+        expect "# "
+        puts ">>> Running tests..."
+        set timeout $vm_timeout
+        if {$smoke} {
+            send "THETIS_SMOKE_TEST=1 /mnt/run_tests.sh\r"
+        } else {
+            send "THETIS_SMOKE_TEST=0 /mnt/run_tests.sh\r"
+        }
+        set test_result 1
+        expect {
+            "ALL TESTS PASS" { set test_result 0; expect "# " }
+            "FAILURES DETECTED" { set test_result 1; expect "# " }
+            timeout { puts ">>> TIMEOUT waiting for test completion"; set test_result 1 }
+        }
+        send "poweroff\r"
+        expect { eof { } timeout { } }
+        puts ">>> FreeBSD VM test complete (exit: $test_result)"
+        exit $test_result
+    }
+    timeout {
+        puts ">>> TIMEOUT waiting for boot"
+        exit 1
+    }
+    eof {
+        puts ">>> QEMU exited unexpectedly"
+        exit 1
+    }
+}
+
+# Wait for the "OK" loader prompt
+expect {
+    "OK" { }
+    timeout {
+        puts ">>> TIMEOUT waiting for loader prompt"
+        exit 1
+    }
+}
+
+# ── Configure loader and boot ─────────────────────────────────────────
+# At the "OK" loader prompt, configure serial console and entropy.
+puts ">>> Configuring loader..."
+
+# Enable serial console output from the kernel
+send "set console=\"comconsole\"\r"
+expect "OK"
+send "set boot_serial=\"YES\"\r"
+expect "OK"
+send "set comconsole_speed=\"115200\"\r"
+expect "OK"
+
+# Disable entropy cache loading (prevents stall when /boot/entropy missing)
+send "set entropy_cache_load=\"NO\"\r"
+expect "OK"
+
+# Allow kernel to boot without waiting for entropy seeding
+send "set kern.random.initial_seeding.bypass_before_seeding=\"1\"\r"
+expect "OK"
+
+puts ">>> Loader configured — booting kernel..."
+send "boot\r"
+
+# ── Wait for FreeBSD to boot and show login prompt ────────────────────
+puts ">>> Waiting for FreeBSD login (timeout: ${timeout}s)..."
+expect {
+    "login:" { }
+    timeout {
+        puts ">>> TIMEOUT waiting for FreeBSD boot"
+        exit 1
+    }
+    eof {
+        puts ">>> QEMU exited unexpectedly"
+        exit 1
+    }
+}
+
+# Log in as root (FreeBSD VM images have no root password on console)
+send "root\r"
+expect {
+    "# " { }
+    "Password:" {
+        send "\r"
+        expect "# "
+    }
+    timeout {
+        puts ">>> TIMEOUT at login"
+        exit 1
+    }
+}
+
+puts ">>> Logged in. Mounting test ISO..."
+
+# Mount the test ISO
+send "mount -t cd9660 /dev/cd0 /mnt\r"
+expect "# "
+
+# Make test binaries executable (ISO might lose exec bit)
+send "chmod +x /mnt/tests/test_* /mnt/run_tests.sh\r"
+expect "# "
+
+# Run the tests with a generous timeout
+puts ">>> Running tests..."
+set timeout $vm_timeout
+if {$smoke} {
+    send "THETIS_SMOKE_TEST=1 /mnt/run_tests.sh\r"
+} else {
+    send "THETIS_SMOKE_TEST=0 /mnt/run_tests.sh\r"
+}
+
+# Wait for the test summary line
+set test_result 1
+expect {
+    "ALL TESTS PASS" {
+        set test_result 0
+        expect "# "
+    }
+    "FAILURES DETECTED" {
+        set test_result 1
+        expect "# "
+    }
+    timeout {
+        puts ">>> TIMEOUT waiting for test completion"
+        set test_result 1
+    }
+}
+
+# Shut down the VM cleanly
+send "poweroff\r"
+expect {
+    eof { }
+    timeout { }
+}
+
+puts ">>> FreeBSD VM test complete (exit: $test_result)"
+exit $test_result

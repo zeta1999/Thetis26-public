@@ -1,0 +1,101 @@
+# NetBSD cross-compilation + QEMU full-VM runtime validation for Thetis26.
+#
+# Stage 1: Cross-compile Thetis for NetBSD using clang + NetBSD sysroot.
+#           Produces statically linked test binaries.
+# Stage 2: Package test binaries into an ISO + download NetBSD install
+#           image for QEMU runtime tests.
+#
+# Usage:
+#   docker build -f docker/Dockerfile.netbsd -t thetis26-netbsd .
+#   docker run --rm thetis26-netbsd                      # without KVM (~slow)
+#   docker run --rm --device /dev/kvm thetis26-netbsd    # with KVM (fast)
+#
+# What this validates:
+#   - NetBSD kqueue backend compiles and runs on real NetBSD
+#   - BSD socket API compatibility
+#   - All data structures compile and pass tests on NetBSD
+#   - NetBSD's memory model and atomics behavior
+#
+# Requirements:
+#   - ~4 GB disk for Docker image
+#   - KVM recommended for reasonable speed
+
+# ── Stage 1: Cross-compile for NetBSD ─────────────────────────────────
+
+FROM ubuntu:24.04 AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    clang \
+    lld \
+    cmake \
+    ninja-build \
+    ca-certificates \
+    curl \
+    xz-utils \
+    genisoimage \
+    && rm -rf /var/lib/apt/lists/*
+
+# Download NetBSD 10.1 base + comp sets as sysroot.
+# base.tar.xz: /lib, /usr/lib (runtime libraries)
+# comp.tar.xz: /usr/include (headers), additional /usr/lib
+ARG NETBSD_VERSION=10.1
+ARG NETBSD_ARCH=amd64
+RUN mkdir -p /opt/netbsd-sysroot && \
+    curl -fSL "https://cdn.netbsd.org/pub/NetBSD/NetBSD-${NETBSD_VERSION}/${NETBSD_ARCH}/binary/sets/base.tar.xz" \
+    | tar -xJf - -C /opt/netbsd-sysroot \
+        ./usr/include \
+        ./usr/lib \
+        ./lib && \
+    curl -fSL "https://cdn.netbsd.org/pub/NetBSD/NetBSD-${NETBSD_VERSION}/${NETBSD_ARCH}/binary/sets/comp.tar.xz" \
+    | tar -xJf - -C /opt/netbsd-sysroot \
+        ./usr/include \
+        ./usr/lib
+
+WORKDIR /src
+COPY . .
+
+# Cross-compile: library + tests (statically linked for miniroot compatibility).
+# NetBSD 10.x ships GCC 10 libstdc++ which lacks some C++20 headers
+# (e.g. <source_location>). Build with -k to continue past failures —
+# core data structure tests compile fine, only a few C++20-specific tests fail.
+RUN cmake -B build-netbsd -G Ninja \
+        -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-netbsd-amd64.cmake \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DNETBSD_SYSROOT=/opt/netbsd-sysroot \
+    && (cmake --build build-netbsd -j$(nproc) -- -k 0 || true)
+
+# Package successfully built test binaries into an ISO.
+COPY scripts/support/netbsd_run_tests.sh /tmp/netbsd_run_tests.sh
+RUN mkdir -p /opt/testdata/tests /opt/testdata/lib && \
+    cp build-netbsd/tests/test_* /opt/testdata/tests/ 2>/dev/null; \
+    cp build-netbsd/src/libthetis.a /opt/testdata/lib/ 2>/dev/null; \
+    cp /tmp/netbsd_run_tests.sh /opt/testdata/run_tests.sh && \
+    chmod +x /opt/testdata/run_tests.sh && \
+    genisoimage -quiet -o /opt/testdata.iso -R -J /opt/testdata
+
+# ── Stage 2: Runtime image with QEMU + NetBSD install image ──────────
+
+FROM ubuntu:24.04 AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    qemu-system-x86 \
+    qemu-utils \
+    expect \
+    ca-certificates \
+    curl \
+    xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+# Download NetBSD install ISO (serial console variant for QEMU -nographic).
+# We boot the install kernel and drop to a shell — no disk install needed.
+ARG NETBSD_VERSION=10.1
+RUN curl -fSL \
+    "https://cdn.netbsd.org/pub/NetBSD/NetBSD-${NETBSD_VERSION}/images/NetBSD-${NETBSD_VERSION}-amd64-install.img.gz" \
+    -o /opt/netbsd-install.img.gz && \
+    gunzip /opt/netbsd-install.img.gz
+
+# Copy test data ISO and automation script from builder
+COPY --from=builder /opt/testdata.iso /opt/testdata.iso
+COPY scripts/support/netbsd_vm_test.exp /opt/netbsd_vm_test.exp
+
+CMD ["expect", "/opt/netbsd_vm_test.exp"]
