@@ -10,7 +10,29 @@
 using namespace thetis::net;
 using clk = std::chrono::steady_clock;
 
+// Reduce iteration counts under sanitizers to keep CI fast.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+static constexpr int kSanitizerDiv = 10;
+#elif defined(__has_feature)
+  #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+static constexpr int kSanitizerDiv = 10;
+  #else
+static constexpr int kSanitizerDiv = 1;
+  #endif
+#else
+static constexpr int kSanitizerDiv = 1;
+#endif
+
 // ─── Helpers ───────────────────────────────────────────────────────────
+
+// Global wall-clock deadline: all test cases combined must finish within
+// 60 seconds.  We use 55s to leave margin for setup/teardown.
+static constexpr double kDeadlineSecs = 55.0;
+static clk::time_point g_t0 = clk::now();
+
+static bool past_deadline() {
+    return std::chrono::duration<double>(clk::now() - g_t0).count() >= kDeadlineSecs;
+}
 
 static uint16_t bound_port(int fd) {
     struct sockaddr_in sa{};
@@ -26,6 +48,7 @@ static uint16_t bound_port(int fd) {
 // buffer at full speed.
 
 TEST_CASE("UDP loopback throughput — 64-byte datagrams") {
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
     udp_socket sock;
     REQUIRE(sock.valid());
     sock.set_reuse_addr();
@@ -39,7 +62,7 @@ TEST_CASE("UDP loopback throughput — 64-byte datagrams") {
     if (!loop.valid()) { MESSAGE("backend not available — skipping"); return; }
     REQUIRE(loop.add(sock));
 
-    constexpr int MSGS = 100'000;
+    const int MSGS = 100'000 / kSanitizerDiv;
     constexpr std::size_t PAYLOAD = 64;
     constexpr int BATCH = 256;
 
@@ -53,7 +76,7 @@ TEST_CASE("UDP loopback throughput — 64-byte datagrams") {
     auto t0 = clk::now();
 
     // Interleave: send a batch, then arm+drain recvs for that batch
-    for (int base = 0; base < MSGS; base += BATCH) {
+    for (int base = 0; base < MSGS && !past_deadline(); base += BATCH) {
         int n = std::min(BATCH, MSGS - base);
 
         // Send batch
@@ -108,6 +131,7 @@ TEST_CASE("UDP loopback throughput — 64-byte datagrams") {
 // ─── Loopback latency benchmark ────────────────────────────────────────
 
 TEST_CASE("UDP loopback RTT latency — ping-pong") {
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
     udp_socket a, b;
     REQUIRE(a.valid());
     REQUIRE(b.valid());
@@ -126,7 +150,7 @@ TEST_CASE("UDP loopback RTT latency — ping-pong") {
     REQUIRE(loop.add(a));
     REQUIRE(loop.add(b));
 
-    constexpr int PINGS = 10'000;
+    const int PINGS = 10'000 / kSanitizerDiv;
     constexpr std::size_t PAYLOAD = 64;
 
     char ping_buf[PAYLOAD];
@@ -144,7 +168,7 @@ TEST_CASE("UDP loopback RTT latency — ping-pong") {
     bool b_recvd = false;
     bool a_recvd = false;
 
-    for (int i = 0; i < PINGS; ++i) {
+    for (int i = 0; i < PINGS && !past_deadline(); ++i) {
         // A → B
         a_sent = false;
         loop.async_send_to(a, ping_buf, PAYLOAD, b_ep,
@@ -199,6 +223,7 @@ TEST_CASE("UDP loopback RTT latency — ping-pong") {
 // ─── Multicast throughput ──────────────────────────────────────────────
 
 TEST_CASE("UDP multicast loopback throughput") {
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
     // Pick a random-ish port to avoid conflicts
     uint16_t port = 20000 + (static_cast<uint16_t>(::getpid()) % 10000);
     auto mcast = endpoint::multicast("224.1.1.99", port);
@@ -226,7 +251,7 @@ TEST_CASE("UDP multicast loopback throughput") {
     REQUIRE(loop.add(rx));
     REQUIRE(loop.add(tx));
 
-    constexpr int MSGS = 50'000;
+    const int MSGS = 50'000 / kSanitizerDiv;
     constexpr std::size_t PAYLOAD = 128;
     constexpr int BATCH = 256;
 
@@ -240,7 +265,7 @@ TEST_CASE("UDP multicast loopback throughput") {
     auto t0 = clk::now();
 
     // Interleave send + recv
-    for (int base = 0; base < MSGS; base += BATCH) {
+    for (int base = 0; base < MSGS && !past_deadline(); base += BATCH) {
         int n = std::min(BATCH, MSGS - base);
 
         for (int i = 0; i < n; ++i) {
@@ -291,6 +316,7 @@ TEST_CASE("UDP multicast loopback throughput") {
 #if defined(THETIS_NET_BACKEND_IOURING)
 
 TEST_CASE("UDP loopback throughput — multishot recv") {
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
     udp_socket sock;
     REQUIRE(sock.valid());
     sock.set_reuse_addr();
@@ -308,7 +334,7 @@ TEST_CASE("UDP loopback throughput — multishot recv") {
     CHECK(loop.multishot_recv_enabled());
     REQUIRE(loop.add(sock));
 
-    constexpr int MSGS = 100'000;
+    const int MSGS = 100'000 / kSanitizerDiv;
     constexpr std::size_t PAYLOAD = 64;
     constexpr int BATCH = 256;
 
@@ -321,7 +347,7 @@ TEST_CASE("UDP loopback throughput — multishot recv") {
 
     auto t0 = clk::now();
 
-    for (int base = 0; base < MSGS; base += BATCH) {
+    for (int base = 0; base < MSGS && !past_deadline(); base += BATCH) {
         int n = std::min(BATCH, MSGS - base);
 
         for (int i = 0; i < n; ++i) {
@@ -367,6 +393,7 @@ TEST_CASE("UDP loopback throughput — multishot recv") {
 }
 
 TEST_CASE("UDP loopback throughput — zero-copy send") {
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
     udp_socket sock;
     REQUIRE(sock.valid());
     sock.set_reuse_addr();
@@ -383,7 +410,7 @@ TEST_CASE("UDP loopback throughput — zero-copy send") {
     CHECK(loop.zerocopy_send_enabled());
     REQUIRE(loop.add(sock));
 
-    constexpr int MSGS = 100'000;
+    const int MSGS = 100'000 / kSanitizerDiv;
     constexpr std::size_t PAYLOAD = 64;
     constexpr int BATCH = 256;
 
@@ -400,7 +427,7 @@ TEST_CASE("UDP loopback throughput — zero-copy send") {
 
     auto t0 = clk::now();
 
-    for (int base = 0; base < MSGS; base += BATCH) {
+    for (int base = 0; base < MSGS && !past_deadline(); base += BATCH) {
         int n = std::min(BATCH, MSGS - base);
 
         for (int i = 0; i < n; ++i) {

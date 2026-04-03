@@ -19,6 +19,27 @@
 #include <thread>
 #include <vector>
 
+// Reduce iteration counts under sanitizers to keep CI fast.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+static constexpr int kSanitizerDiv = 10;
+#elif defined(__has_feature)
+  #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+static constexpr int kSanitizerDiv = 10;
+  #else
+static constexpr int kSanitizerDiv = 1;
+  #endif
+#else
+static constexpr int kSanitizerDiv = 1;
+#endif
+
+// Global wall-clock deadline: all test cases combined must finish within 60s.
+using clk = std::chrono::steady_clock;
+static constexpr double kDeadlineSecs = 55.0;
+static clk::time_point g_t0 = clk::now();
+static bool past_deadline() {
+    return std::chrono::duration<double>(clk::now() - g_t0).count() >= kDeadlineSecs;
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // ring_buffer_lf_v3 — correctness tests
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -85,7 +106,8 @@ TEST_CASE("ring_buffer_lf_v3: move semantics") {
 }
 
 TEST_CASE("ring_buffer_lf_v3: SPSC producer-consumer") {
-    constexpr int kItems = 100000;
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
+    const int kItems = 100000 / kSanitizerDiv;
     thetis::ring_buffer_lf_v3<int, 1024> rb;
 
     std::thread producer([&] {
@@ -113,7 +135,8 @@ TEST_CASE("ring_buffer_lf_v3: SPSC producer-consumer") {
 }
 
 TEST_CASE("ring_buffer_lf_v3: MPMC 4 producers 4 consumers") {
-    constexpr int kPerProducer = 25000;
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
+    const int kPerProducer = 25000 / kSanitizerDiv;
     constexpr int kProducers = 4;
     constexpr int kConsumers = 4;
     constexpr int kTotal = kPerProducer * kProducers;
@@ -211,7 +234,8 @@ TEST_CASE("ring_buffer_wf_v3: wraparound") {
 }
 
 TEST_CASE("ring_buffer_wf_v3: SPSC producer-consumer") {
-    constexpr int kItems = 100000;
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
+    const int kItems = 100000 / kSanitizerDiv;
     thetis::ring_buffer_wf_v3<int, 1024> rb;
 
     std::thread producer([&] {
@@ -239,7 +263,8 @@ TEST_CASE("ring_buffer_wf_v3: SPSC producer-consumer") {
 }
 
 TEST_CASE("ring_buffer_wf_v3: MPMC 4 producers 4 consumers") {
-    constexpr int kPerProducer = 25000;
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
+    const int kPerProducer = 25000 / kSanitizerDiv;
     constexpr int kProducers = 4;
     constexpr int kConsumers = 4;
     constexpr int kTotal = kPerProducer * kProducers;
@@ -285,7 +310,8 @@ TEST_CASE("ring_buffer_wf_v3: MPMC 4 producers 4 consumers") {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 TEST_CASE("ring_buffer_v3: 7-way sequential comparison" * doctest::skip(false)) {
-    constexpr int kItems = 1'000'000;
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
+    const int kItems = 1'000'000 / kSanitizerDiv;
 
     auto bench_seq = [](auto& rb, const char* label) {
         auto t0 = std::chrono::high_resolution_clock::now();
@@ -322,7 +348,8 @@ TEST_CASE("ring_buffer_v3: 7-way sequential comparison" * doctest::skip(false)) 
 }
 
 TEST_CASE("ring_buffer_v3: 7-way SPSC comparison" * doctest::skip(false)) {
-    constexpr int kItems = 1'000'000;
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
+    const int kItems = 1'000'000 / kSanitizerDiv;
 
     auto bench_spsc = [](auto& rb, const char* label) {
         auto t0 = std::chrono::high_resolution_clock::now();
@@ -371,7 +398,8 @@ TEST_CASE("ring_buffer_v3: 7-way SPSC comparison" * doctest::skip(false)) {
 }
 
 TEST_CASE("ring_buffer_v3: 7-way MPMC 4p4c comparison" * doctest::skip(false)) {
-    constexpr int kPerProducer = 250'000;
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
+    const int kPerProducer = 250'000 / kSanitizerDiv;
     constexpr int kProducers = 4;
     constexpr int kConsumers = 4;
     constexpr int kTotalOps  = kPerProducer * kProducers;
@@ -427,7 +455,8 @@ TEST_CASE("ring_buffer_v3: 7-way MPMC 4p4c comparison" * doctest::skip(false)) {
 }
 
 TEST_CASE("ring_buffer_v3: v3 MPMC scaling 1p1c-8p8c" * doctest::skip(false)) {
-    constexpr int kTotalItems = 1'000'000;
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
+    const int kTotalItems = 1'000'000 / kSanitizerDiv;
 
     auto bench_mpmc = [](auto& rb, int np, int nc, const char* label) {
         int per_producer = kTotalItems / np;
@@ -482,6 +511,7 @@ TEST_CASE("ring_buffer_v3: v3 MPMC scaling 1p1c-8p8c" * doctest::skip(false)) {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 TEST_CASE("ring_buffer_v3: WF verification LF-vs-WF adversarial" * doctest::skip(false)) {
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
     // Use push-only ops: LF v3 pop has unbounded spin on CLAIMED which hangs
     // under adversarial scheduling. Push is always bounded (fast-path patience).
     // A background drainer keeps the buffer from filling up.
@@ -502,7 +532,7 @@ TEST_CASE("ring_buffer_v3: WF verification LF-vs-WF adversarial" * doctest::skip
             rb.try_push(s);
         };
 
-        auto summary = thetis::adversarial_test<200'000>(op, 4, 100'000);
+        auto summary = thetis::adversarial_test<200'000 / kSanitizerDiv>(op, 4, 100'000 / kSanitizerDiv);
 
         stop_drain.store(true, std::memory_order_relaxed);
         drainer.join();

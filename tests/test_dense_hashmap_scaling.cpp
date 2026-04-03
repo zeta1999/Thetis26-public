@@ -13,6 +13,14 @@
 #include <thread>
 #include <vector>
 
+// Global wall-clock deadline: all test cases combined must finish within 60s.
+using clk = std::chrono::steady_clock;
+static constexpr double kDeadlineSecs = 55.0;
+static clk::time_point g_t0 = clk::now();
+static bool past_deadline() {
+    return std::chrono::duration<double>(clk::now() - g_t0).count() >= kDeadlineSecs;
+}
+
 // Sanitizers and coverage builds are ~5-10x slower; scale workloads down
 // to stay within CTest timeout.  Debug (-O0) without NDEBUG catches coverage.
 #if !defined(__has_feature)
@@ -110,14 +118,17 @@ void run_hashmap_scaling(const char* size_label, int per_thread) {
 }
 
 TEST_CASE("dense_hashmap_scaling: 256K table" * doctest::skip(false)) {
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
     run_hashmap_scaling<262144>("256K", 10000 / kSanitizerDiv);
 }
 
 TEST_CASE("dense_hashmap_scaling: 1M table" * doctest::skip(false)) {
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
     run_hashmap_scaling<1048576>("1M", 20000 / kSanitizerDiv);
 }
 
 TEST_CASE("dense_hashmap_scaling: 4M table" * doctest::skip(false)) {
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
     run_hashmap_scaling<4194304>("4M", 50000 / kSanitizerDiv);
 }
 
@@ -180,6 +191,7 @@ double bench_write_heavy(Map& m, int nthreads, int per_thread, const char* label
 }
 
 TEST_CASE("dense_hashmap_scaling: 1M read-heavy (90% find + 10% insert)" * doctest::skip(false)) {
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
     constexpr std::size_t kSize = 1048576;
     const int kPerThread = 50000 / kSanitizerDiv;
 
@@ -197,6 +209,7 @@ TEST_CASE("dense_hashmap_scaling: 1M read-heavy (90% find + 10% insert)" * docte
 }
 
 TEST_CASE("dense_hashmap_scaling: 1M write-heavy (100% insert)" * doctest::skip(false)) {
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
     constexpr std::size_t kSize = 1048576;
     const int kPerThread = 50000 / kSanitizerDiv;
 

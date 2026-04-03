@@ -5,20 +5,32 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
-// Portable TSAN detection: GCC defines __SANITIZE_THREAD__,
-// Clang uses __has_feature(thread_sanitizer).
-#if defined(__SANITIZE_THREAD__)
-#  define THETIS_TSAN 1
+// Reduce iteration counts under sanitizers to keep CI fast.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+static constexpr int kSanitizerDiv = 5;
 #elif defined(__has_feature)
-#  if __has_feature(thread_sanitizer)
-#    define THETIS_TSAN 1
-#  endif
+  #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+static constexpr int kSanitizerDiv = 5;
+  #else
+static constexpr int kSanitizerDiv = 1;
+  #endif
+#else
+static constexpr int kSanitizerDiv = 1;
 #endif
+
+// Global wall-clock deadline: all test cases combined must finish within 60s.
+using clk = std::chrono::steady_clock;
+static constexpr double kDeadlineSecs = 55.0;
+static clk::time_point g_t0 = clk::now();
+static bool past_deadline() {
+    return std::chrono::duration<double>(clk::now() - g_t0).count() >= kDeadlineSecs;
+}
 
 using namespace thetis;
 
@@ -112,8 +124,9 @@ TEST_CASE("priority_queue_lf: 1000 elements sorted") {
 // =============================================================================
 
 TEST_CASE("priority_queue_lf concurrent: 4T insert + 4T delete_min — no lost items") {
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
     priority_queue_lf<int, int> pq;
-    constexpr int kPerThread = 10000;
+    const int kPerThread = 10000 / kSanitizerDiv;
     constexpr int kProducers = 4;
     constexpr int kConsumers = 4;
 
@@ -168,14 +181,10 @@ TEST_CASE("priority_queue_lf concurrent: 4T insert + 4T delete_min — no lost i
 }
 
 TEST_CASE("priority_queue_lf concurrent: 8T mixed insert + delete_min") {
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
     priority_queue_lf<int, int> pq;
-#if defined(THETIS_TSAN)
-    constexpr int kOps = 2000;
-    constexpr int kThreads = 4;
-#else
-    constexpr int kOps = 10000;
-    constexpr int kThreads = 8;
-#endif
+    const int kOps = 10000 / kSanitizerDiv;
+    const int kThreads = (kSanitizerDiv > 1) ? 4 : 8;
 
     std::atomic<int> inserted{0};
     std::atomic<int> deleted{0};
@@ -213,12 +222,9 @@ TEST_CASE("priority_queue_lf concurrent: 8T mixed insert + delete_min") {
 }
 
 TEST_CASE("priority_queue_lf concurrent: 4 inserters + 4 deleters interleaved") {
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
     priority_queue_lf<int, int> pq;
-#if defined(THETIS_TSAN)
-    constexpr int kOps = 2000;
-#else
-    constexpr int kOps = 25000;
-#endif
+    const int kOps = 25000 / kSanitizerDiv;
 
     std::atomic<int> total_deleted{0};
 

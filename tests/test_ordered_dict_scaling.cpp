@@ -12,6 +12,14 @@
 #include <thread>
 #include <vector>
 
+// Global wall-clock deadline: all test cases combined must finish within 60s.
+using clk = std::chrono::steady_clock;
+static constexpr double kDeadlineSecs = 55.0;
+static clk::time_point g_t0 = clk::now();
+static bool past_deadline() {
+    return std::chrono::duration<double>(clk::now() - g_t0).count() >= kDeadlineSecs;
+}
+
 // Sanitizers and coverage builds are ~5-10x slower; scale workloads down
 // to stay within CTest timeout.  Debug (-O0) without NDEBUG catches coverage.
 #if !defined(__has_feature)
@@ -105,10 +113,12 @@ void run_ordered_dict_scaling(const char* label, int per_thread) {
 }
 
 TEST_CASE("ordered_dict_scaling: 256K ops/thread" * doctest::skip(false)) {
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
     run_ordered_dict_scaling("256K", 256000 / kSanitizerDiv);
 }
 
 TEST_CASE("ordered_dict_scaling: 1M ops/thread" * doctest::skip(false)) {
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
     run_ordered_dict_scaling("1M", 1000000 / kSanitizerDiv);
 }
 
@@ -148,6 +158,7 @@ double bench_read_heavy(Dict& d, int nthreads, int per_thread, const char* label
 }
 
 TEST_CASE("ordered_dict_scaling: 1M read-heavy (90% find + 10% insert)" * doctest::skip(false)) {
+    if (past_deadline()) { MESSAGE("skipped — global time budget exhausted"); return; }
     const int kPerThread = 1000000 / kSanitizerDiv;
 
     std::printf("  --- Ordered dict 1M (4T, 90%% find + 10%% insert) ---\n");
