@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+  <defs>
+    <linearGradient id="thetis-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4cc9f0"/>
+      <stop offset="100%" stop-color="#72efdd"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Dark circle -->
+  <circle cx="100" cy="100" r="96" fill="#0d1b2a"/>
+
+  <!-- Theta outer ellipse -->
+  <ellipse cx="100" cy="100" rx="52" ry="62" fill="none"
+           stroke="url(#thetis-grad)" stroke-width="7"/>
+
+  <!-- Three wave lines — concurrent flows / sea motif -->
+  <path d="M 58 88 Q 79 78, 100 88 Q 121 98, 142 88"
+        fill="none" stroke="#4cc9f0" stroke-width="4.5" stroke-linecap="round"/>
+  <path d="M 58 100 Q 79 90, 100 100 Q 121 110, 142 100"
+        fill="none" stroke="#72efdd" stroke-width="4.5" stroke-linecap="round"/>
+  <path d="M 58 112 Q 79 102, 100 112 Q 121 122, 142 112"
+        fill="none" stroke="#4cc9f0" stroke-width="4.5" stroke-linecap="round"/>
+</svg>

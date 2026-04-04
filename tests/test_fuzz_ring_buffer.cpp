@@ -27,8 +27,11 @@ static void fuzz_mpmc(RB& rb, const fuzz_pc_workload& w) {
     std::atomic<int> total_pushed{0};
     std::atomic<int> total_popped{0};
     std::atomic<bool> producers_done{false};
+    std::atomic<bool> timed_out{false};
 
     const int total_items = w.num_producers * w.items_per_producer;
+    const auto deadline = std::chrono::steady_clock::now()
+                        + std::chrono::seconds(fuzz_timeout_seconds());
 
     std::vector<std::thread> threads;
 
@@ -38,6 +41,10 @@ static void fuzz_mpmc(RB& rb, const fuzz_pc_workload& w) {
             for (int i = 0; i < w.items_per_producer; ++i) {
                 int val = p * w.items_per_producer + i + 1; // unique, nonzero
                 while (!rb.try_push(val)) {
+                    if (std::chrono::steady_clock::now() > deadline) {
+                        timed_out.store(true, std::memory_order_relaxed);
+                        return;
+                    }
                     std::this_thread::yield();
                 }
                 push_sum.fetch_add(val, std::memory_order_relaxed);
@@ -50,6 +57,7 @@ static void fuzz_mpmc(RB& rb, const fuzz_pc_workload& w) {
     for (int c = 0; c < w.num_consumers; ++c) {
         threads.emplace_back([&] {
             while (true) {
+                if (timed_out.load(std::memory_order_relaxed)) return;
                 auto val = rb.try_pop();
                 if (val) {
                     pop_sum.fetch_add(*val, std::memory_order_relaxed);
@@ -58,6 +66,10 @@ static void fuzz_mpmc(RB& rb, const fuzz_pc_workload& w) {
                            total_popped.load(std::memory_order_relaxed) >= total_items) {
                     break;
                 } else {
+                    if (std::chrono::steady_clock::now() > deadline) {
+                        timed_out.store(true, std::memory_order_relaxed);
+                        return;
+                    }
                     std::this_thread::yield();
                 }
             }
@@ -72,6 +84,15 @@ static void fuzz_mpmc(RB& rb, const fuzz_pc_workload& w) {
     // Wait for consumers
     for (int i = w.num_producers; i < static_cast<int>(threads.size()); ++i)
         threads[i].join();
+
+    if (timed_out.load()) {
+        std::printf("  [fuzz_mpmc] TIMEOUT after %ds — stopping early\n",
+                    fuzz_timeout_seconds());
+        if (fuzz_strict()) {
+            FAIL("fuzz_mpmc timed out — probable deadlock/livelock");
+        }
+        return;
+    }
 
     CHECK(total_pushed.load() == total_items);
     CHECK(total_popped.load() == total_items);

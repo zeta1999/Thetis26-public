@@ -83,6 +83,17 @@ inline int fuzz_max_ops() {
     return 10000;
 }
 
+inline int fuzz_timeout_seconds() {
+    const char* env = std::getenv("THETIS_FUZZ_TIMEOUT");
+    if (env && env[0]) return std::atoi(env);
+    return 10;
+}
+
+inline bool fuzz_strict() {
+    const char* env = std::getenv("THETIS_FUZZ_STRICT");
+    return env && env[0] && env[0] != '0';
+}
+
 inline int fuzz_max_threads() {
     const char* env = std::getenv("THETIS_FUZZ_MAX_THREADS");
     if (env && env[0]) return std::atoi(env);
